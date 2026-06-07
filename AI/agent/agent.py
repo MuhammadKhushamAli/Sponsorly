@@ -36,7 +36,10 @@ def instruction_generator(wrapper: RunContextWrapper[UserData], agent: Agent) ->
        "No results found for your request."
     5. Do not include any preamble such as "Based on the database..." or "Here are the results...".
        Output only the raw tool result.
-    6. You can answer the hello, hy or other casual question according to you desire but if question is to do some thing or any technical question then use tools calls.
+    
+    
+    You can answer the hello, hy or other casual question according to you desire
+    but if question is to do some thing or any technical question then use tools calls.
     """
 
 
