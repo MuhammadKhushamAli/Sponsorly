@@ -5,6 +5,9 @@ import dotenv from "dotenv";
 dotenv.config();
 
 const AI_SERVER_URL = process.env.AI_SERVER_URL || "http://localhost:8000";
+const PREV_HISTORY_ID_REGEX = /^resp_[A-Za-z0-9_-]+$/;
+const isValidPrevHistoryId = (id) =>
+  typeof id === "string" && PREV_HISTORY_ID_REGEX.test(id.trim());
 
 export const interactWithAgent = async (req, res) => {
   try {
@@ -29,14 +32,22 @@ export const interactWithAgent = async (req, res) => {
       .select(
         "niche"
       );
-      tags = creator.niche;
+      tags = creator?.niche || [];
     } else if (user.role === "sponsor") {
       const sponsor = await Sponsor.findOne({user: userId})
       .select(
         "industries"
       );
-      tags = sponsor.industries;
+      tags = sponsor?.industries || [];
     }
+
+    const hasValidHistoryId = isValidPrevHistoryId(user.prevChatBotHistoryID);
+    if (user.prevChatBotHistoryID && !hasValidHistoryId) {
+      await User.findByIdAndUpdate(userId, {
+        prevChatBotHistoryID: null,
+      });
+    }
+
     const payload = {
       message: {
         message: message.trim()
@@ -49,17 +60,16 @@ export const interactWithAgent = async (req, res) => {
       },
     };
 
-    const queryParams = {
-      prev_history_id: user.prevChatBotHistoryID,
-    }
+    const queryParams = hasValidHistoryId
+      ? { prev_history_id: user.prevChatBotHistoryID.trim() }
+      : {};
 
-    const filteredParams = Object.fromEntries(
-      Object.entries(queryParams).filter(([_, v]) => v != null)
-    );
+    const queryStr = new URLSearchParams(queryParams).toString();
+    const endpoint = queryStr
+      ? `${AI_SERVER_URL}/chat_bot_interaction?${queryStr}`
+      : `${AI_SERVER_URL}/chat_bot_interaction`;
 
-    const queryStr = new URLSearchParams(filteredParams).toString();
-
-    const fastapiResponse = await fetch(`${AI_SERVER_URL}/chat_bot_interaction?${queryStr}`, {
+    const fastapiResponse = await fetch(endpoint, {
       method: "PUT",
       headers: {
         "Content-Type": "application/json",
@@ -77,9 +87,13 @@ export const interactWithAgent = async (req, res) => {
 
     const aiData = await fastapiResponse.json();
 
-    if (aiData.history_id) {
+    if (isValidPrevHistoryId(aiData.history_id)) {
       await User.findByIdAndUpdate(userId, {
-        prevChatBotHistoryID: aiData.history_id,
+        prevChatBotHistoryID: aiData.history_id.trim(),
+      });
+    } else if (aiData.history_reset) {
+      await User.findByIdAndUpdate(userId, {
+        prevChatBotHistoryID: null,
       });
     }
 

@@ -1,9 +1,47 @@
+import logging
+import re
+from typing import Any, Dict, Optional
+
 from agents import Agent, Runner, RunContextWrapper, ModelSettings
 from dotenv import load_dotenv
+from openai import APIStatusError, BadRequestError, NotFoundError
+
 from user_data.user_data import UserData
-from typing import Dict
 from .agent_tools import creators_compaigns_finder, sponsors_compaigns_finder
+
 load_dotenv()
+
+logger = logging.getLogger(__name__)
+
+PREV_RESPONSE_ID_PATTERN = re.compile(r"^resp_[A-Za-z0-9_-]+$")
+
+
+def validate_prev_response_id(prev_response_id: Optional[str]) -> Optional[str]:
+    """Returns a stripped previous_response_id if valid, otherwise None."""
+    if not isinstance(prev_response_id, str):
+        return None
+    cleaned = prev_response_id.strip()
+    if not cleaned or not PREV_RESPONSE_ID_PATTERN.match(cleaned):
+        return None
+    return cleaned
+
+
+def _is_invalid_prev_response_error(err: Exception) -> bool:
+    """Detects OpenAI API errors caused by an invalid, expired, or mismatched previous_response_id."""
+    if isinstance(err, NotFoundError):
+        return True
+    if isinstance(err, (BadRequestError, APIStatusError)) and getattr(err, "status_code", None) in (400, 404):
+        param = getattr(err, "param", None)
+        code = getattr(err, "code", None)
+        message = str(err).lower()
+        return (
+            param == "previous_response_id"
+            or code in {"previous_response_not_found", "invalid_previous_response_id"}
+            or "previous_response" in message
+            or "previous response" in message
+        )
+    return False
+
 
 def instruction_generator(wrapper: RunContextWrapper[UserData], agent: Agent) -> str:
     """Generates instructions for the agent based on the user data context."""
@@ -13,38 +51,40 @@ def instruction_generator(wrapper: RunContextWrapper[UserData], agent: Agent) ->
     if context.role == "sponsor":
         tool_guide = (
             "The user is a SPONSOR. "
-            "You MUST call 'creators_compaigns_finder' using the user's tags as input. "
+            "Call 'creators_compaigns_finder' when searching for creator campaigns. "
             "Never call 'sponsors_compaigns_finder' for a sponsor."
         )
     else:
         tool_guide = (
             "The user is a CREATOR. "
-            "You MUST call 'sponsors_compaigns_finder' using the user's tags as input. "
+            "Call 'sponsors_compaigns_finder' when searching for sponsor campaigns. "
             "Never call 'creators_compaigns_finder' for a creator."
         )
 
+    user_tags = ", ".join(context.tags) if context.tags else "none"
+
     return f"""
-    You are a data relay assistant. Your name is {agent.name}.
-    The user is {context.name} (role: {context.role}, tags: {', '.join(context.tags)}).
-    
-    STRICT RULES — no exceptions:
-    1. You MUST call the designated tool for EVERY response. Never answer from memory or training data.
-    2. {tool_guide}
-    3. After the tool returns its result, copy that result after rephrasing EXACTLY as your reply.
-       Do NOT summarize, add commentary, or insert any text of your own.
-    4. If the tool returns an empty result or no matches, reply ONLY with:
-       "No results found for your request."
-    5. Do not include any preamble such as "Based on the database..." or "Here are the results...".
-       Output only the raw tool result.
-    
-    
-    You can answer the hello, hy or other casual question according to you desire
-    but if question is to do some thing or any technical question then use tools calls.
+    You are a helpful Sponsorly assistant. Your name is {agent.name}.
+    The user is {context.name} (role: {context.role}, profile tags: {user_tags}).
+
+    RULES:
+    1. You may answer casual greetings (e.g., "hi", "hello") and general questions about Sponsorly naturally without calling any tools.
+    2. For any request to find, search, recommend, or list campaigns, creators, or sponsors:
+       - {tool_guide}
+       - Pass the tags/topics mentioned in the user's message if given; otherwise pass the user's profile tags ({user_tags}).
+       - If the user asks for all/any campaigns or has no profile tags, pass an empty list [].
+       - If a tag-filtered search returns no matches and the user asked broadly for recommendations or campaigns, retry once with [] to show available campaigns (clearly noting that none matched the exact tags).
+    3. Present only real campaigns returned by the tool; never fabricate data.
+    4. Only reply "No results found for your request." when the database returns no matching or available campaigns.
     """
 
 
-async def agent_caller(user_input: str, context: UserData, prev_response_id: str) -> Dict[str, str]:
-    """Calls the agent and returns the response and the history ID."""
+async def agent_caller(
+    user_input: str,
+    context: UserData,
+    prev_response_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Calls the agent and returns the response, history ID, and whether history was reset."""
     chat_agent = Agent(
         name="Chatagsnt",
         instructions=instruction_generator,
@@ -54,18 +94,46 @@ async def agent_caller(user_input: str, context: UserData, prev_response_id: str
             sponsors_compaigns_finder
         ],
         model_settings=ModelSettings(
-            tool_choice="required"
+            tool_choice="auto"
         )
     )
 
-    response = await Runner.run(
-        starting_agent=chat_agent,
-        input=user_input,
-        previous_response_id=prev_response_id,
-        context=context
+    sanitized_prev_id = validate_prev_response_id(prev_response_id)
+    history_reset = bool(
+        prev_response_id
+        and isinstance(prev_response_id, str)
+        and prev_response_id.strip()
+        and sanitized_prev_id is None
     )
+    if history_reset:
+        logger.warning("Ignoring invalid prev_response_id format: %r", prev_response_id)
+
+    try:
+        response = await Runner.run(
+            starting_agent=chat_agent,
+            input=user_input,
+            previous_response_id=sanitized_prev_id,
+            context=context
+        )
+    except (BadRequestError, NotFoundError, APIStatusError) as err:
+        if sanitized_prev_id is not None and _is_invalid_prev_response_error(err):
+            logger.warning(
+                "Invalid or expired prev_response_id %r (%s); retrying without history",
+                sanitized_prev_id,
+                err,
+            )
+            history_reset = True
+            response = await Runner.run(
+                starting_agent=chat_agent,
+                input=user_input,
+                previous_response_id=None,
+                context=context
+            )
+        else:
+            raise
 
     return {
         "response": response.final_output,
-        "history_id": response.last_response_id
+        "history_id": response.last_response_id,
+        "history_reset": history_reset,
     }

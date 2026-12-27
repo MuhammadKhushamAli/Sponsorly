@@ -6,8 +6,9 @@ from typing import List, Dict
 async def creators_compaigns_finder(tags: List[str]) -> str:
     """
     Use this tool when the user is a SPONSOR looking for creators to collaborate with.
-    Searches creator campaigns in the database that match the given tags.
-    Always pass the user's own tags as the input list.
+    Searches creator campaigns in the database matching the given tags (case-insensitive).
+    Pass tags/topics requested by the user, or the user's profile tags if none are specified.
+    Pass an empty list [] to fetch all available creator campaigns.
     Params: tags: List[str]
     Returns: str
     """
@@ -18,8 +19,9 @@ async def creators_compaigns_finder(tags: List[str]) -> str:
 async def sponsors_compaigns_finder(tags: List[str]) -> str:
     """
     Use this tool when the user is a CREATOR looking for sponsorship opportunities.
-    Searches sponsor campaigns in the database that match the given tags.
-    Always pass the user's own tags as the input list.
+    Searches sponsor campaigns in the database matching the given tags (case-insensitive).
+    Pass tags/topics requested by the user, or the user's profile tags if none are specified.
+    Pass an empty list [] to fetch all available sponsor campaigns.
     Params: tags: List[str]
     Returns: str
     """
