@@ -49,7 +49,7 @@ async def agent_caller(user_input: str, context: UserData, prev_response_id: str
     chat_agent = Agent(
         name="Chatagsnt",
         instructions=instruction_generator,
-        model="gpt-3.5-turbo",
+        model="gpt-6-luna",
         tools=[
             creators_compaigns_finder,
             sponsors_compaigns_finder
