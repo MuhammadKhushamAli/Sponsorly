@@ -45,7 +45,7 @@ def instruction_generator(wrapper: RunContextWrapper[UserData], agent: Agent) ->
 
 async def agent_caller(user_input: str, context: UserData, prev_response_id: str) -> Dict[str, str]:
     """Calls the agent and returns the response and the history ID."""
-
+    print(user_input)
     chat_agent = Agent(
         name="Chatagsnt",
         instructions=instruction_generator,
