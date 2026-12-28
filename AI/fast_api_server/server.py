@@ -15,10 +15,12 @@ load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    mongo_uri = os.getenv("MONGO_DB_URI") or os.getenv("DB_URI") or os.getenv("MONGODB_URI")
+    db_name = (os.getenv("DB_NAME") or "").strip() or "Sponsorly"
 
     await mongo_db_manager.connect_db(
-        mongo_db_uri=os.getenv("MONGO_DB_URI"),
-        db_name=os.getenv("DB_NAME", "Sponsorly")
+        mongo_db_uri=mongo_uri,
+        db_name=db_name,
     )
     yield
 

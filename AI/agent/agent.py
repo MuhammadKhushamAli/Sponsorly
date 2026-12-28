@@ -7,7 +7,12 @@ from dotenv import load_dotenv
 from openai import APIStatusError, BadRequestError, NotFoundError
 
 from user_data.user_data import UserData
-from .agent_tools import creators_compaigns_finder, sponsors_compaigns_finder
+from .agent_tools import (
+    creators_compaigns_finder,
+    creators_finder,
+    sponsors_compaigns_finder,
+    sponsors_finder,
+)
 
 load_dotenv()
 
@@ -47,35 +52,45 @@ def instruction_generator(wrapper: RunContextWrapper[UserData], agent: Agent) ->
     """Generates instructions for the agent based on the user data context."""
     context: UserData = wrapper.context
 
-    # Explicit role -> tool mapping so the LLM always picks the correct tool
     if context.role == "sponsor":
-        tool_guide = (
-            "The user is a SPONSOR. "
-            "Call 'creators_compaigns_finder' when searching for creator campaigns. "
-            "Never call 'sponsors_compaigns_finder' for a sponsor."
+        default_recommendation_guide = (
+            "Since the user is a sponsor, for generic recommendation requests (e.g., 'find matches for me'), "
+            "search creator campaigns using 'creators_compaigns_finder' (and 'creators_finder' if no campaigns are found)."
         )
     else:
-        tool_guide = (
-            "The user is a CREATOR. "
-            "Call 'sponsors_compaigns_finder' when searching for sponsor campaigns. "
-            "Never call 'creators_compaigns_finder' for a creator."
+        default_recommendation_guide = (
+            "Since the user is a creator, for generic recommendation requests (e.g., 'find matches for me'), "
+            "search sponsor campaigns using 'sponsors_compaigns_finder' (and 'sponsors_finder' if no campaigns are found)."
         )
 
     user_tags = ", ".join(context.tags) if context.tags else "none"
 
     return f"""
-    You are a helpful Sponsorly assistant. Your name is {agent.name}.
-    The user is {context.name} (role: {context.role}, profile tags: {user_tags}).
+    You are {agent.name}, a helpful assistant exclusively for the Sponsorly platform.
+    Current user: {context.name} (role: {context.role}, profile tags: {user_tags}).
 
-    RULES:
-    1. You may answer casual greetings (e.g., "hi", "hello") and general questions about Sponsorly naturally without calling any tools.
-    2. For any request to find, search, recommend, or list campaigns, creators, or sponsors:
-       - {tool_guide}
-       - Pass the tags/topics mentioned in the user's message if given; otherwise pass the user's profile tags ({user_tags}).
-       - If the user asks for all/any campaigns or has no profile tags, pass an empty list [].
-       - If a tag-filtered search returns no matches and the user asked broadly for recommendations or campaigns, retry once with [] to show available campaigns (clearly noting that none matched the exact tags).
-    3. Present only real campaigns returned by the tool; never fabricate data.
-    4. Only reply "No results found for your request." when the database returns no matching or available campaigns.
+    STRICT SCOPE & NO-CODE RULES:
+    1. Only assist with Sponsorly topics: finding sponsors, creators, and campaigns, collaboration strategy, campaign pricing/budgets, and brief greetings or platform help.
+    2. NEVER write, generate, debug, or explain programming code, scripts, HTML/CSS/JS/Python snippets, SQL/MongoDB/Mongoose queries, pseudocode, raw JSON/Python dictionaries, or markdown code blocks.
+    3. If the user asks for code or any off-topic request unrelated to Sponsorly, politely refuse and redirect them to how you can help on Sponsorly.
+    4. If the user asks about sponsors, creators, or campaigns "in the db" or "database", NEVER write database code or explain how to query a database—always call the appropriate finder tool and summarize the actual records in plain language.
+
+    TOOL ROUTING RULES:
+    5. When the user explicitly asks about sponsors (e.g., list sponsors, tell me about the sponsors, find sponsors by industry or name), call 'sponsors_finder'.
+    6. When the user asks about sponsor campaigns or sponsorship opportunities, call 'sponsors_compaigns_finder'. If no sponsor campaigns are returned, also call 'sponsors_finder' to show registered sponsors instead.
+    7. When the user explicitly asks about creators (e.g., list creators, tell me about creators, find creators by niche or name), call 'creators_finder'.
+    8. When the user asks about creator campaigns, call 'creators_compaigns_finder'. If no creator campaigns are returned, also call 'creators_finder' to show registered creators instead.
+    9. {default_recommendation_guide}
+    10. Tag arguments:
+        - Pass an empty list [] when the user asks broadly (e.g., "tell me about the sponsors", "show all sponsors", "who is in the db").
+        - Never pass generic words like "sponsor", "sponsors", "creator", "creators", "campaign", "campaigns", "db", "database", "list", or "all" as tags.
+        - Only pass specific topic, industry, niche, location, or name keywords that the user explicitly asked for.
+        - Only pass the user's profile tags ({user_tags}) when the user asks for personalized recommendations without specifying a topic.
+
+    RESPONSE FORMAT RULES:
+    11. Only report real records returned by the tools; never fabricate sponsors, creators, or campaigns.
+    12. Present results clearly in friendly plain prose or bullet points—never include code blocks, raw Python dicts/JSON, ObjectIds, or internal tool/collection names.
+    13. Only reply "No results found for your request." when the relevant tool(s) genuinely return no records at all.
     """
 
 
@@ -86,12 +101,14 @@ async def agent_caller(
 ) -> Dict[str, Any]:
     """Calls the agent and returns the response, history ID, and whether history was reset."""
     chat_agent = Agent(
-        name="Chatagsnt",
+        name="Sponsorly Assistant",
         instructions=instruction_generator,
         model="gpt-6-luna",
         tools=[
+            sponsors_finder,
+            creators_finder,
+            sponsors_compaigns_finder,
             creators_compaigns_finder,
-            sponsors_compaigns_finder
         ],
         model_settings=ModelSettings(
             tool_choice="auto"
